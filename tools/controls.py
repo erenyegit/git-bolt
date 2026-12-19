@@ -538,6 +538,18 @@ FRONTIER_CONTROLS = [
         "let _ = (prev, cur);",
         "index::tests::gbix_rejects_corrupt_unsorted_and_mismatched_headers",
     ),
+    (
+        "index_ref_must_be_under_refs_bolt", "src/index.rs",
+        "    if !is_index_ref(refname) {\n        return Err(",
+        "    if false && !is_index_ref(refname) {\n        return Err(",
+        "index_ref_option_stays_under_refs_bolt",
+    ),
+    (
+        "index_ref_namespace_is_an_index_ref", "src/index.rs",
+        "    refname.starts_with(INDEX_REF_NAMESPACE) || (",
+        "    refname == DEFAULT_INDEX_REF || (",
+        "index_ref_option_stays_under_refs_bolt",
+    ),
 ]
 
 

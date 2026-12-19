@@ -25,6 +25,9 @@ use std::process::{Command, Stdio};
 /// Default hidden Git ref storing the 256-way sharded BLAKE3 commit lookup index.
 pub const DEFAULT_INDEX_REF: &str = "refs/bolt/index";
 
+/// Namespace every local index ref (the default and any `--ref`) must live under.
+const INDEX_REF_NAMESPACE: &str = "refs/bolt/";
+
 const SHARD_MAGIC: &[u8; 4] = b"GBIX";
 const SHARD_VERSION: u8 = 1;
 const HEADER_LEN: usize = 16;
@@ -36,11 +39,12 @@ const MIN_PREFIX_HEX: usize = 8;
 const CHECKPOINT_HEADER: &str = "# git-bolt-index-checkpoint-v1";
 const NULL_GIT_CONFIG: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
 
-/// True for the hidden `refs/bolt/index` ref (and remote-tracking copies under
-/// `refs/remotes/*/bolt/index`). Treated as an untrusted lookup hint ref so hooks,
+/// True for local index refs under `refs/bolt/` (the default `refs/bolt/index` and any
+/// `--ref` given to `index update`), and for remote-tracking copies under
+/// `refs/remotes/*/bolt/index`. Treated as an untrusted lookup hint ref so hooks,
 /// `scan`, `fsck`, and `coverage` never confuse it with user branches or tags.
 pub fn is_index_ref(refname: &str) -> bool {
-    refname == DEFAULT_INDEX_REF || (refname.starts_with("refs/remotes/") && refname.ends_with("/bolt/index"))
+    refname.starts_with(INDEX_REF_NAMESPACE) || (refname.starts_with("refs/remotes/") && refname.ends_with("/bolt/index"))
 }
 
 /// Which canonical BLAKE3 commit identity family an index shard maps from.
@@ -449,6 +453,20 @@ fn validate_refname(repo: &GitRepo, refname: &str, label: &str) -> Result<(), Bo
     let out = repo.run_output(["check-ref-format", refname]).map_err(BoltError::policy)?;
     if !out.status.success() {
         return Err(BoltError::policy(format!("invalid Git refname for {label}: {:?}", sanitize_for_tty(refname))));
+    }
+    Ok(())
+}
+
+/// A local `--ref` must be an index ref to `is_index_ref`: a ref under `refs/bolt/`, or a
+/// remote-tracking copy `refs/remotes/<remote>/bolt/index`. Hooks then treat it as an index,
+/// and `index update` never replaces a branch, tag, or other user ref.
+fn validate_local_index_ref(repo: &GitRepo, refname: &str) -> Result<(), BoltError> {
+    validate_refname(repo, refname, "index ref")?;
+    if !is_index_ref(refname) {
+        return Err(BoltError::policy(format!(
+            "index ref {:?} must be under {INDEX_REF_NAMESPACE} (or be a remote-tracking refs/remotes/<remote>/bolt/index)",
+            sanitize_for_tty(refname)
+        )));
     }
     Ok(())
 }
@@ -882,7 +900,7 @@ fn write_index_commit(
 /// history shrank (branch/tag deletion or rewind), streams dirty shards directly to disk to
 /// keep memory bounded, and publishes atomically via compare-and-swap `git update-ref`.
 pub fn update_index(repo: &mut GitRepo, opts: &UpdateOptions) -> Result<UpdateSummary, BoltError> {
-    validate_refname(repo, &opts.index_ref, "index ref")?;
+    validate_local_index_ref(repo, &opts.index_ref)?;
     if repo.has_shallow_grafts() {
         return Err(BoltError::policy("cannot build BLAKE3 index in a shallow clone (unshallow first)"));
     }
@@ -1126,7 +1144,7 @@ fn verify_candidates_locally(
 /// BLAKE3 digest and never returns an unverified success (reserve `verified: false` strictly
 /// for `opts.hint_only`).
 pub fn lookup_index(repo: &mut GitRepo, query: &IndexQuery, opts: &LookupOptions) -> Result<LookupResult, BoltError> {
-    validate_refname(repo, &opts.index_ref, "index ref")?;
+    validate_local_index_ref(repo, &opts.index_ref)?;
     let (lookup, source) = if let Some(idx_oid) = resolve_exact_ref_opt(repo, &opts.index_ref)? {
         let spec = format!("{}:{}", idx_oid.to_hex(), query.shard_path());
         match read_blob_bounded_in(|| repo.cmd(), &spec)? {

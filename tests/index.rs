@@ -315,6 +315,49 @@ fn index_unobtrusive_with_hooks_fsck_coverage_scan_and_notebook_fallback() {
 }
 
 #[test]
+fn index_ref_option_stays_under_refs_bolt() {
+    let dir = TestDir::create("idx-ref-ns");
+    let repo = dir.path().join("repo");
+    let nb = dir.path().join("notebook");
+    fs::create_dir_all(&repo).unwrap();
+    init_repo(&repo, "sha1");
+
+    let c1 = make_commit(&repo, "x.txt", "hello\n", "first");
+    let mut r = GitRepo::open(Some(&repo)).unwrap();
+    let stamped = git_bolt::chain::add_blake3_headers_to_commit(&mut r, &GitOid::from_hex_auto(&c1).unwrap()).unwrap();
+    git(&repo, &["update-ref", "HEAD", &stamped.to_hex()]);
+    let h1 = bolt_id(&repo, "HEAD", false);
+    let env = [("GIT_BOLT_NOTEBOOK", nb.to_str().unwrap())];
+
+    // A branch is not an index ref: `update` must not replace it, and `lookup` refuses it too.
+    let main_before = git(&repo, &["rev-parse", "refs/heads/main"]);
+    for args in [&["index", "update", "--ref", "refs/heads/main"][..], &["index", "lookup", &h1, "--ref", "refs/heads/main"][..]] {
+        let out = run_bolt_env(&repo, args, &env);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{args:?} must be refused: {err}");
+        assert!(err.contains("must be under refs/bolt/"), "{args:?}: {err}");
+    }
+    assert_eq!(git(&repo, &["rev-parse", "refs/heads/main"]), main_before, "index update must leave refs/heads/main alone");
+
+    // A custom index ref under refs/bolt/ is an index ref for the hooks and for coverage.
+    assert!(run_bolt_env(&repo, &["enable", "--local", "--missing", "error"], &env).status.success());
+    let upd = run_bolt_env(&repo, &["index", "update", "--ref", "refs/bolt/custom"], &env);
+    assert!(upd.status.success(), "custom index ref under bolt.missing=error failed: {}", String::from_utf8_lossy(&upd.stderr));
+    let look = run_bolt_env(&repo, &["index", "lookup", &h1, "--ref", "refs/bolt/custom", "--json"], &env);
+    assert!(look.status.success(), "lookup in custom index ref failed: {}", String::from_utf8_lossy(&look.stderr));
+    let out = String::from_utf8_lossy(&look.stdout);
+    assert!(out.contains(&stamped.to_hex()) && out.contains("\"verified\":true"), "{out}");
+    // A remote-tracking copy of an index stays usable with `lookup --ref`.
+    git(&repo, &["update-ref", "refs/remotes/origin/bolt/index", "refs/bolt/custom"]);
+    let look_rt = run_bolt_env(&repo, &["index", "lookup", &h1, "--ref", "refs/remotes/origin/bolt/index", "--json"], &env);
+    assert!(look_rt.status.success(), "lookup in remote-tracking index copy failed: {}", String::from_utf8_lossy(&look_rt.stderr));
+    assert!(String::from_utf8_lossy(&look_rt.stdout).contains(&stamped.to_hex()), "{}", String::from_utf8_lossy(&look_rt.stdout));
+    let cov = run_bolt_env(&repo, &["coverage"], &env);
+    assert!(cov.status.success(), "coverage with refs/bolt/custom failed: {}", String::from_utf8_lossy(&cov.stderr));
+    assert!(!String::from_utf8_lossy(&cov.stdout).contains("refs/bolt/custom"), "coverage must exclude refs/bolt/custom");
+}
+
+#[test]
 fn index_rule2_regressions_rewind_oracle_sha256_fetch_relative_remote_shallow_and_missing_local() {
     // 1. Branch deletion / history rewind oracle: incremental update MUST produce the exact same
     //    root tree as a clean --rebuild (no stale entries left behind).

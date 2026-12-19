@@ -88,7 +88,7 @@ fn subcommand_help(cmd: &str) -> Option<&'static str> {
         }
         "evidence" => evidence::EVIDENCE_HELP,
         "index" => {
-            "usage:\n  git bolt index update [--ref <ref>] [--rebuild] [--append] [--json]\n  git bolt index lookup <8..64-hex|blake3-v3:hex> [--ref <ref>] [--hint-only] [--allow-shallow] [--json]\n  git bolt index fetch <remote-or-url> <64-hex|blake3-v3:64-hex> [--ref <ref>] [--into <ref>] [--depth <n>] [--strict] [--json]\n\nBuild, query, and fetch via an unobtrusive 256-way sharded BLAKE3 -> Git commit index (`refs/bolt/index`, GBIX v1).\nThe index is strictly an untrusted lookup hint; `lookup` and `fetch` verify candidates against the requested 256-bit BLAKE3 digest.\n"
+            "usage:\n  git bolt index update [--ref <ref>] [--rebuild] [--append] [--json]\n  git bolt index lookup <8..64-hex|blake3-v3:hex> [--ref <ref>] [--hint-only] [--allow-shallow] [--json]\n  git bolt index fetch <remote-or-url> <64-hex|blake3-v3:64-hex> [--ref <ref>] [--into <ref>] [--depth <n>] [--strict] [--json]\n\nBuild, query, and fetch via an unobtrusive 256-way sharded BLAKE3 -> Git commit index (`refs/bolt/index`, GBIX v1).\nA local `--ref` for `update` and `lookup` must be under `refs/bolt/` (or be a remote-tracking `refs/remotes/<remote>/bolt/index`).\nThe index is strictly an untrusted lookup hint; `lookup` and `fetch` verify candidates against the requested 256-bit BLAKE3 digest.\n"
         }
         "check" => "usage: git bolt check [<rev>] [--expect <64-hex|blake3-v3:64-hex>] [--no-shallow] [--strict|--strict-v3] [--verify-submodules] [--json]\n",
         "verify history" => {
