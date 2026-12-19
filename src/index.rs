@@ -440,6 +440,43 @@ fn validate_target_ref(repo: &GitRepo, refname: &str) -> Result<(), BoltError> {
     Ok(())
 }
 
+/// Where `refname` is in use by a worktree of this repository: checked out, or being rebased or
+/// bisected. `git fetch` refuses to update such a branch, because moving it would leave that
+/// worktree's index and files describing the old commit. A bare repository's own `HEAD` is not a
+/// checkout, so it never counts.
+fn branch_in_use_by_worktree(repo: &GitRepo, refname: &str) -> Result<Option<String>, BoltError> {
+    let Some(short) = refname.strip_prefix("refs/heads/") else {
+        return Ok(None);
+    };
+    let listing = run_git_checked(repo, &["worktree", "list", "--porcelain", "-z"], None, "git worktree list")?;
+    let mut path = String::new();
+    for field in listing.split(|&b| b == 0) {
+        let field = String::from_utf8_lossy(field);
+        if let Some(p) = field.strip_prefix("worktree ") {
+            path = p.to_owned();
+        } else if field.strip_prefix("branch ") == Some(refname) {
+            return Ok(Some(format!("checked out at {}", sanitize_for_tty(&path))));
+        }
+    }
+    let mut admin_dirs = vec![repo.common_dir.clone()];
+    if let Ok(entries) = fs::read_dir(repo.common_dir.join("worktrees")) {
+        admin_dirs.extend(entries.filter_map(Result::ok).map(|e| e.path()));
+    }
+    for dir in admin_dirs {
+        for (file, what) in [("rebase-merge/head-name", "being rebased"), ("rebase-apply/head-name", "being rebased"), ("BISECT_START", "being bisected")] {
+            let Ok(Some(raw)) = read_bounded_regular_bytes_opt(&dir.join(file), 4096, file) else {
+                continue;
+            };
+            let named = String::from_utf8_lossy(&raw);
+            let named = named.trim();
+            if named == refname || named == short {
+                return Ok(Some(format!("{what} in a worktree")));
+            }
+        }
+    }
+    Ok(None)
+}
+
 fn drain_bounded_stderr(stderr: Option<ChildStderr>) -> Vec<u8> {
     let mut kept = Vec::new();
     if let Some(mut s) = stderr {
@@ -1118,6 +1155,9 @@ pub fn fetch_index(repo: &mut GitRepo, remote_or_url: &str, query: &IndexQuery, 
                 Err(e) if matches!(e.kind(), FailureKind::PolicyOrInvalid | FailureKind::StatedDigest) => {}
                 Err(e) => return Err(e),
             }
+        }
+        if let Some(why) = branch_in_use_by_worktree(repo, into)? {
+            return Err(BoltError::policy(format!("refusing to fetch into branch {:?} {why}", sanitize_for_tty(into))));
         }
     }
 

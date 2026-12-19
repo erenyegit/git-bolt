@@ -574,6 +574,18 @@ FRONTIER_CONTROLS = [
         "        .args([\"hash-object\", \"-w\", \"--\"])",
         "index_v41_audit_regressions_remote_branch_filters_empty_repo_and_ref_confinement",
     ),
+    (
+        "index_fetch_into_checked_out_branch", "src/index.rs",
+        "        } else if field.strip_prefix(\"branch \") == Some(refname) {",
+        "        } else if false && field.strip_prefix(\"branch \") == Some(refname) {",
+        "index_fetch_refuses_a_branch_in_use_by_a_worktree",
+    ),
+    (
+        "index_fetch_into_rebased_or_bisected_branch", "src/index.rs",
+        "            if named == refname || named == short {",
+        "            if false && (named == refname || named == short) {",
+        "index_fetch_refuses_a_branch_in_use_by_a_worktree",
+    ),
 ]
 
 

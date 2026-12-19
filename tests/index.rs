@@ -655,3 +655,70 @@ fn index_v41_audit_regressions_remote_branch_filters_empty_repo_and_ref_confinem
     assert_eq!(run_bolt(&watcher, &["fsck"]).status.code(), Some(1), "fsck must reject HEAD -> refs/bolt/index");
     assert_eq!(run_bolt(&watcher, &["coverage"]).status.code(), Some(1), "coverage must reject HEAD -> refs/bolt/index");
 }
+
+#[test]
+fn index_fetch_refuses_a_branch_in_use_by_a_worktree() {
+    let dir = TestDir::create("into-checked-out");
+    let src = dir.path().join("src");
+    let bare = dir.path().join("remote.git");
+    let client = dir.path().join("client");
+    fs::create_dir_all(&src).unwrap();
+    fs::create_dir_all(&client).unwrap();
+
+    init_repo(&src, "sha1");
+    let c1 = make_commit(&src, "a.txt", "one\n", "remote commit");
+    let h1_c1 = bolt_id(&src, &c1, false);
+    assert!(run_bolt(&src, &["index", "update"]).status.success());
+    assert!(git_raw(dir.path(), &["init", "--bare", "-q", "--object-format=sha1", bare.to_str().unwrap()], &[]).status.success());
+    git(&bare, &["config", "uploadpack.allowFilter", "true"]);
+    git(&bare, &["config", "uploadpack.allowAnySHA1InWant", "true"]);
+    git(&src, &["push", "-q", bare.to_str().unwrap(), "HEAD:refs/heads/main", "refs/bolt/index:refs/bolt/index"]);
+    let remote = bare.to_str().unwrap();
+
+    init_repo(&client, "sha1");
+    let older = make_commit(&client, "mine.txt", "mine\n", "local work");
+    make_commit(&client, "mine.txt", "more\n", "more local work");
+    let local = make_commit(&client, "mine.txt", "most\n", "most local work");
+    git(&client, &["branch", "side", &older]);
+    let side_wt = dir.path().join("side-wt");
+    git(&client, &["worktree", "add", "-q", side_wt.to_str().unwrap(), "side"]);
+
+    let refused = |into: &str, why: &str| {
+        let out = run_bolt(&client, &["index", "fetch", remote, &h1_c1, "--into", into]);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "--into {into} ({why}) must be refused: {err}");
+        assert!(err.contains("refusing to fetch into branch") && err.contains(why), "--into {into}: {err}");
+    };
+    // The branch checked out here, and the one checked out in a linked worktree.
+    refused("refs/heads/main", "checked out at");
+    refused("refs/heads/side", "checked out at");
+    assert_eq!(git(&client, &["rev-parse", "main"]).trim(), local);
+    assert_eq!(git(&client, &["rev-parse", "side"]).trim(), older);
+    assert_eq!(git(&client, &["status", "--porcelain"]).trim(), "", "the worktree must stay clean");
+
+    // A branch being rebased, then one being bisected: the worktree shows a detached HEAD meanwhile.
+    assert!(!git_raw(&client, &["rebase", "-q", "--force-rebase", "--exec", "false", &older], &[]).status.success());
+    assert!(!git_raw(&client, &["symbolic-ref", "-q", "HEAD"], &[]).status.success(), "rebase must stop on a detached HEAD");
+    refused("refs/heads/main", "being rebased");
+    git(&client, &["rebase", "--abort"]);
+    git(&client, &["bisect", "start", "main", &older]);
+    assert!(!git_raw(&client, &["symbolic-ref", "-q", "HEAD"], &[]).status.success(), "bisect must check out a detached commit");
+    refused("refs/heads/main", "being bisected");
+    git(&client, &["bisect", "reset"]);
+    assert_eq!(git(&client, &["rev-parse", "main"]).trim(), local);
+
+    // Other branches still work, and a branch already at the requested commit stays a no-op.
+    let ok = run_bolt(&client, &["index", "fetch", remote, &h1_c1, "--into", "refs/heads/got"]);
+    assert!(ok.status.success(), "{}", String::from_utf8_lossy(&ok.stderr));
+    assert_eq!(git(&client, &["rev-parse", "got"]).trim(), c1);
+    git(&client, &["checkout", "-q", "got"]);
+    let noop = run_bolt(&client, &["index", "fetch", "/nonexistent-offline-remote.git", &h1_c1, "--into", "refs/heads/got"]);
+    assert!(noop.status.success(), "already-verified checked-out --into must stay a no-op: {}", String::from_utf8_lossy(&noop.stderr));
+
+    // A bare repository's HEAD is not a checkout.
+    let bare_client = dir.path().join("bare-client.git");
+    assert!(git_raw(dir.path(), &["init", "--bare", "-q", "-b", "main", "--object-format=sha1", bare_client.to_str().unwrap()], &[]).status.success());
+    let in_bare = run_bolt(&bare_client, &["index", "fetch", remote, &h1_c1, "--into", "refs/heads/main"]);
+    assert!(in_bare.status.success(), "{}", String::from_utf8_lossy(&in_bare.stderr));
+    assert_eq!(git(&bare_client, &["rev-parse", "refs/heads/main"]).trim(), c1);
+}
